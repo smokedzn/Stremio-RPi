@@ -42,6 +42,13 @@ sudo systemctl status stremio
 journalctl -u stremio -f
 ```
 
+## Troubleshooting
+
+- **Server shows "Error" or "streaming server might be offline" in the web app:** use the HTTPS address (`https://<pi-ip>:12470`) as the streaming server URL. Open that address once in the browser and accept the certificate warning first. The plain HTTP port cannot be used from the HTTPS web app.
+- **Requests fail with `net::ERR_BLOCKED_BY_CLIENT` in the browser console:** an ad or tracker blocker (for example uBlock Origin) is blocking requests to the server. Disable it for `app.strem.io`.
+- **Chrome asks for local network access:** allow it for `app.strem.io`, otherwise the page cannot reach the Pi.
+- Leave "Enable remote HTTPS connections" disabled in the app. The server uses the certificate in `~/.stremio-server/httpsCert.json`.
+
 ## Updating the server version
 
 ```bash
