@@ -1,56 +1,62 @@
 #!/bin/bash
+# Installs and starts the stremio systemd service. Run with: sudo bash stremio-service-systemd-installer.sh
 
+set -euo pipefail
 
-# Define variables
 SERVICE_NAME="stremio.service"
 SERVICE_PATH="/etc/systemd/system/$SERVICE_NAME"
-NODE_PATH=$(which node)
-# Get the original username, even if running with sudo
-if [ "$SUDO_USER" ]; then
-  CURRENT_USER=$SUDO_USER
-else
-  CURRENT_USER=$(whoami)
-fi
-WORKING_DIRECTORY="/home/$CURRENT_USER/stremio/stremio-service"
-EXEC_PATH="$NODE_PATH $WORKING_DIRECTORY/resources/bin/linux/server.js"
 
-# Check if Node.js is installed
-if [ -z "$NODE_PATH" ]; then
-  echo "Error: Node.js is not installed. Please install Node.js and try again."
-  exit 1
+# Original user, even when run through sudo
+CURRENT_USER="${SUDO_USER:-$(whoami)}"
+if [ "$CURRENT_USER" = "root" ]; then
+    echo "Run with sudo from a normal user account, not as root directly." >&2
+    exit 1
+fi
+USER_HOME="$(getent passwd "$CURRENT_USER" | cut -d: -f6)"
+STREMIO_DIR="${STREMIO_DIR:-$USER_HOME/stremio}"
+
+NODE_PATH="$(command -v node || true)"
+FFMPEG_PATH="$(command -v ffmpeg || true)"
+FFPROBE_PATH="$(command -v ffprobe || true)"
+
+for item in "node:$NODE_PATH" "ffmpeg:$FFMPEG_PATH" "ffprobe:$FFPROBE_PATH"; do
+    if [ -z "${item#*:}" ]; then
+        echo "Error: ${item%%:*} not found. Run stremio_server_setup.sh first." >&2
+        exit 1
+    fi
+done
+
+if [ ! -f "$STREMIO_DIR/server.js" ]; then
+    echo "Error: $STREMIO_DIR/server.js not found. Run stremio_server_setup.sh first." >&2
+    exit 1
 fi
 
-# Create the systemd service file
-echo "Creating systemd service file at $SERVICE_PATH..."
-sudo bash -c "cat > $SERVICE_PATH" <<EOL
+echo "Creating $SERVICE_PATH..."
+cat > "$SERVICE_PATH" <<EOL
 [Unit]
-Description=Stremio Service
-After=network.target
+Description=Stremio Server
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-ExecStart=/usr/bin/sudo $EXEC_PATH
-WorkingDirectory=$WORKING_DIRECTORY
+ExecStart=$NODE_PATH $STREMIO_DIR/server.js
+WorkingDirectory=$STREMIO_DIR
+Environment=NODE_ENV=production
+Environment=FFMPEG_BIN=$FFMPEG_PATH
+Environment=FFPROBE_BIN=$FFPROBE_PATH
 Restart=always
+RestartSec=5
 User=$CURRENT_USER
 Group=$CURRENT_USER
-Environment=NODE_ENV=production
 
 [Install]
 WantedBy=multi-user.target
 EOL
 
-# Reload systemd, enable, and start the service
-echo "Reloading systemd..."
-sudo systemctl daemon-reload
+systemctl daemon-reload
+systemctl enable "$SERVICE_NAME"
+systemctl restart "$SERVICE_NAME"
+sleep 2
+systemctl status "$SERVICE_NAME" --no-pager || true
 
-echo "Enabling $SERVICE_NAME to start on boot..."
-sudo systemctl enable $SERVICE_NAME
-
-echo "Starting $SERVICE_NAME..."
-sudo systemctl start $SERVICE_NAME
-
-# Check service status
-echo "Checking the status of $SERVICE_NAME..."
-sudo systemctl status $SERVICE_NAME --no-pager
-
-echo "Setup complete! The Stremio service is now running and will start on boot."
+echo "Done. HTTP: http://<pi-ip>:11470  HTTPS: https://<pi-ip>:12470"

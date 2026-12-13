@@ -1,112 +1,62 @@
-# Stremio
+# Stremio-RPi
 
-Desktop application for Stremio server.
+Headless Stremio server for a Raspberry Pi, intended as a home server for other devices on the local network.
 
-![github-small](https://github.com/shivasiddharth/Stremio-RaspberryPi/blob/Awesome/images/Banner.jpg)
+Tested target: Raspberry Pi CM4, Debian 13 (trixie), aarch64. Also supports armv7l and x86_64.
 
-## **If you like the work and if you would like to get me a :coffee: :smile:** [![Donate](https://img.shields.io/badge/Donate-PayPal-green.svg)](https://www.paypal.com/cgi-bin/webscr?cmd=_s-xclick&hosted_button_id=7GH3YDCHZ36QN)  
-
-## Contents
+## Files
 
 | File | Description |
 |------|-------------|
-| `main.js` | Electron main process |
-| `package.json` | Node.js dependencies |
-| `stremio_server_setup.sh` | Installs and builds Stremio server |
-| `stremio-service-systemd-installer.sh` | Sets up auto-start on boot |
-| `install-desktop-launcher.sh` | Installs the desktop launcher |
-| `uninstall.sh` | Uninstaller |
-| `icon.png` | Application icon |
+| `stremio_server_setup.sh` | Installs node and ffmpeg, downloads `server.js`, generates a certificate |
+| `stremio-service-systemd-installer.sh` | Installs and starts the systemd service |
+| `uninstall.sh` | Removes the service (`--purge` also deletes `~/stremio`) |
 
 ## Installation
 
-### 1. Clone the Repository
-
 ```bash
-git clone https://github.com/shivasiddharth/Stremio-RaspberryPi.git
-cd Stremio-RaspberryPi
-```
-
-### 2. Install Node.js and npm
-
-If Node.js and npm are not installed, install them first:
-
-```bash
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt-get install -y nodejs
-```
-
-### 3. Set up Stremio Server
-
-```bash
+git clone -b developement https://github.com/smokedzn/Stremio-RPi.git
+cd Stremio-RPi
 bash stremio_server_setup.sh
-```
-
-This will:
-- Detect your architecture (ARM64/ARM32/x86_64)
-- Install required packages
-- Install Rust (press Enter when prompted)
-- Clone and build the Stremio server
-- Generate SSL certificates
-- Copy application files
-- Install Electron dependencies
-
-### 4. Set up Auto-start on Boot
-
-```bash
 sudo bash stremio-service-systemd-installer.sh
 ```
 
-This requires sudo as it installs a systemd service.
+The setup script is non-interactive. Options (environment variables):
 
-### 5. Install Desktop Launcher
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `STREMIO_SERVER_VERSION` | `v4.21.1` | Server version fetched from `dl.strem.io` |
+| `STREMIO_DIR` | `~/stremio` | Install directory |
+| `STREMIO_CERT_HOST` | first LAN IP | IP or hostname placed in the certificate |
 
-```bash
-bash install-desktop-launcher.sh
-```
+## Usage
 
-### 6. Reboot
+- HTTP: `http://<pi-ip>:11470`
+- HTTPS: `https://<pi-ip>:12470` (self-signed certificate, accept the browser warning)
 
-```bash
-sudo reboot
-```
-
-## Running
-
-After reboot:
-- The server starts automatically
-- Launch "Stremio" from your application menu (Pi menu)
-
-Or manually:
-```bash
-cd ~/stremio && npm start
-```
-
-## Accessing from Other Devices
-
-To access the Stremio server from other devices on your network, use:
-
-```
-https://<IP_ADDRESS_OF_PI>:12470
-```
-
-**Important:** The SSL certificates are self-generated. When accessing from other devices, you will need to accept the security warning in your browser. This is normal behavior for self-signed certificates.
-
-## Notes
-
-- Server runs on `https://localhost:11470`
-- For remote access from other devices, use `https://<device-ip>:12470`
-- The SSL certificate is self-signed - accept the security warning in your browser
-
-## Uninstallation
-
-To uninstall Stremio:
+Service control:
 
 ```bash
-bash uninstall.sh
+sudo systemctl status stremio
+journalctl -u stremio -f
 ```
 
-This will:
-- Stop and disable the systemd service
-- Remove the systemd service file
-- Remove the desktop launcher
+## Updating the server version
+
+```bash
+STREMIO_SERVER_VERSION=vX.Y.Z bash stremio_server_setup.sh
+sudo systemctl restart stremio
+```
+
+The HTTPS patch edits one exact line in `server.js`. If a new version changes that line, the script prints a warning and skips the patch (HTTP keeps working).
+
+## Uninstall
+
+```bash
+bash uninstall.sh          # keep ~/stremio
+bash uninstall.sh --purge  # delete ~/stremio too
+```
+
+## Planned
+
+- Single outgoing IP for debrid services: all local devices stream through the Pi so the debrid provider only sees one client.

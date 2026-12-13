@@ -1,93 +1,89 @@
 #!/bin/bash
+# Headless Stremio server setup for Raspberry Pi (Debian 12/13, aarch64/armv7/x86_64).
+# Downloads the official server.js, installs node + ffmpeg from apt and generates a
+# self-signed certificate. Run as a normal user (not root); sudo is used for apt only.
+#
+# Optional environment overrides:
+#   STREMIO_SERVER_VERSION  server.js version to fetch (default below)
+#   STREMIO_DIR             install directory (default: ~/stremio)
+#   STREMIO_CERT_HOST       IP or hostname for the certificate (default: first LAN IP)
 
-scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+set -euo pipefail
 
-RUN_AS="$(ls -ld "$scripts_dir" | awk 'NR==1 {print $3}')"
+STREMIO_SERVER_VERSION="${STREMIO_SERVER_VERSION:-v4.21.1}"
+STREMIO_DIR="${STREMIO_DIR:-$HOME/stremio}"
+SERVER_URL="https://dl.strem.io/server/${STREMIO_SERVER_VERSION}/desktop/server.js"
 
-if [ "$USER" != "$RUN_AS" ]
-then
-    echo "This script must run as $RUN_AS, trying to change user..."
-    exec sudo -u $RUN_AS $0
-fi
-
-
-# Detect architecture
-ARCH=$(uname -m)
-
-echo "Detected Architecture: $ARCH"
-
-# If ARM64 or ARMv8, set target for ARM64
-if [ "$ARCH" == "aarch64" ]; then
-    TARGET="aarch64-unknown-linux-gnu"
-    echo "Compiling for ARM64 or ARMv8..."
-
-# If ARM32 (armv7l), set target for ARM32
-elif [ "$ARCH" == "armv7l" ]; then
-    TARGET="armv7-unknown-linux-gnueabihf"
-    echo "Compiling for ARM32 (armv7)..."
-
-# If x86_64, set target for x86_64
-elif [ "$ARCH" == "x86_64" ]; then
-    TARGET="x86_64-unknown-linux-gnu"
-    echo "Compiling for x86_64..."
-
-# Add other architectures as needed
-else
-    echo "Unsupported architecture: $ARCH"
+if [ "$(id -u)" -eq 0 ]; then
+    echo "Run this script as a normal user, not root." >&2
     exit 1
 fi
 
+ARCH="$(uname -m)"
+case "$ARCH" in
+    aarch64|armv7l|x86_64) echo "Detected architecture: $ARCH" ;;
+    *) echo "Unsupported architecture: $ARCH" >&2; exit 1 ;;
+esac
+
+echo "Installing packages..."
 sudo apt-get update
-sudo apt-get install git libssl-dev libglib2.0-dev libgtk-3-dev nodejs
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-source /home/${USER}/.cargo/env
-mkdir -p /home/${USER}/stremio
-git clone https://github.com/shivasiddharth/stremio-service.git /home/${USER}/stremio/stremio-service
-cd /home/${USER}/stremio/stremio-service
-rustup target add $TARGET
-cargo build --target $TARGET --release
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y nodejs ffmpeg openssl curl ca-certificates
 
-# Check if build succeeded
-if [ $? -ne 0 ]; then
-    echo "Build failed! Please fix the errors above before proceeding."
+NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
+echo "Node.js major version: $NODE_MAJOR"
+if [ "$NODE_MAJOR" -lt 18 ]; then
+    echo "Node.js 18 or newer is required, found $NODE_MAJOR." >&2
     exit 1
 fi
 
-# Output location
-echo "Build complete. Check the binary in target/$TARGET/release/"
+mkdir -p "$STREMIO_DIR/certificates"
 
-echo "Generating certificates..."
-cd /home/${USER}/stremio/stremio-service/resources/certificates
-openssl genpkey -algorithm RSA -out stremio.key -pkeyopt rsa_keygen_bits:2048
-openssl req -new -key stremio.key -out stremio.csr
-openssl x509 -req -days 9999 -in stremio.csr -signkey stremio.key -out stremio.cert
+echo "Downloading server.js $STREMIO_SERVER_VERSION..."
+curl --proto '=https' --tlsv1.2 -fsSL "$SERVER_URL" -o "$STREMIO_DIR/server.js.new"
+mv "$STREMIO_DIR/server.js.new" "$STREMIO_DIR/server.js"
+echo "$STREMIO_SERVER_VERSION" > "$STREMIO_DIR/server_version.txt"
 
-# Define the file to be edited
-file="/home/${USER}/stremio/stremio-service/resources/bin/linux/server.js"
+CERT_HOST="${STREMIO_CERT_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
+CERT_HOST="${CERT_HOST:-localhost}"
 
-# Replace the line with the desired block of code
-sed -i "/var sserver = https.createServer(app);/c\
-try {\n\
-          var fs = require(\"fs\");\n\
-          var https = require(\"https\");\n\
-          _cr = {\n\
-            key: fs.readFileSync(\"/home/${USER}/stremio/stremio-service/resources/certificates/stremio.key\", \"utf8\"),\n\
-            cert: fs.readFileSync(\"/home/${USER}/stremio/stremio-service/resources/certificates/stremio.cert\", \"utf8\")\n\
-          };\n\
-        } catch (e) {\n\
-          console.error(\"Failed to load SSL cert:\", e);\n\
-          _cr = { };\n\
-        }\n\
-        var sserver = https.createServer(_cr, app);" "$file"
+if [ ! -f "$STREMIO_DIR/certificates/stremio.key" ]; then
+    echo "Generating self-signed certificate for $CERT_HOST..."
+    if [[ "$CERT_HOST" =~ ^[0-9.]+$ ]]; then
+        SAN="IP:${CERT_HOST},DNS:localhost,IP:127.0.0.1"
+    else
+        SAN="DNS:${CERT_HOST},DNS:localhost,IP:127.0.0.1"
+    fi
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+        -keyout "$STREMIO_DIR/certificates/stremio.key" \
+        -out "$STREMIO_DIR/certificates/stremio.cert" \
+        -subj "/CN=${CERT_HOST}" \
+        -addext "subjectAltName=${SAN}"
+    chmod 600 "$STREMIO_DIR/certificates/stremio.key"
+else
+    echo "Certificate already exists, keeping it."
+fi
 
-echo "Replacement complete in $file."
+# Make the server's HTTPS listener use our certificate.
+# This matches an exact line in server.js. If a new server version changes that
+# line, the patch is skipped with a warning and the HTTP port (11470) still works.
+PATTERN='var sserver = https.createServer(app);'
+if grep -qF "$PATTERN" "$STREMIO_DIR/server.js"; then
+    KEY="$STREMIO_DIR/certificates/stremio.key"
+    CERT="$STREMIO_DIR/certificates/stremio.cert"
+    REPLACEMENT="var sserver = https.createServer((function(){ try { var fs = require('fs'); return { key: fs.readFileSync('${KEY}', 'utf8'), cert: fs.readFileSync('${CERT}', 'utf8') }; } catch (e) { console.error('Failed to load SSL cert:', e); return {}; } })(), app);"
+    # Use awk with index() so the replacement text is never interpreted as a regex.
+    awk -v pat="$PATTERN" -v rep="$REPLACEMENT" '
+        { i = index($0, pat); if (i) { $0 = substr($0, 1, i - 1) rep substr($0, i + length(pat)) } print }
+    ' "$STREMIO_DIR/server.js" > "$STREMIO_DIR/server.js.patched"
+    mv "$STREMIO_DIR/server.js.patched" "$STREMIO_DIR/server.js"
+    echo "HTTPS patch applied."
+else
+    echo "WARNING: HTTPS patch target not found in server.js $STREMIO_SERVER_VERSION." >&2
+    echo "         HTTP on port 11470 will work; HTTPS on 12470 uses the server default." >&2
+fi
 
-echo "Copying application files..."
-cd "$scripts_dir"
-cp main.js package.json icon.png /home/${USER}/stremio/
+echo "Verifying server.js parses..."
+node --check "$STREMIO_DIR/server.js"
 
-echo "Installing Electron dependencies..."
-cd /home/${USER}/stremio
-npm install
-
-echo "Installation complete. Please Reboot."
+echo "Setup complete. Install the service next:"
+echo "  sudo bash stremio-service-systemd-installer.sh"
