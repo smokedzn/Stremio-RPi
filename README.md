@@ -27,6 +27,7 @@ The setup script is non-interactive. Options (environment variables):
 |----------|---------|---------|
 | `STREMIO_SERVER_VERSION` | `v4.21.1` | Server version fetched from `dl.strem.io` |
 | `STREMIO_DIR` | `~/stremio` | Install directory |
+| `STREMIO_APPDATA` | `~/.stremio-server` | Server app data directory (holds `httpsCert.json`) |
 | `STREMIO_CERT_HOST` | first LAN IP | IP or hostname placed in the certificate |
 
 ## Usage
@@ -48,7 +49,7 @@ STREMIO_SERVER_VERSION=vX.Y.Z bash stremio_server_setup.sh
 sudo systemctl restart stremio
 ```
 
-The HTTPS patch edits one exact line in `server.js`. If a new version changes that line, the script prints a warning and skips the patch (HTTP keeps working).
+HTTPS: `server.js` loads `~/.stremio-server/httpsCert.json` and only requests a certificate from Stremio's API when that file is missing or expired and a logged-in client supplies an auth key. The setup script writes a self-signed certificate (valid 10 years) into that file, so `server.js` is not modified. Re-running the setup keeps a certificate that is valid for 30+ days.
 
 ## Uninstall
 

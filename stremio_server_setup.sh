@@ -6,6 +6,7 @@
 # Optional environment overrides:
 #   STREMIO_SERVER_VERSION  server.js version to fetch (default below)
 #   STREMIO_DIR             install directory (default: ~/stremio)
+#   STREMIO_APPDATA         server app data dir (default: ~/.stremio-server)
 #   STREMIO_CERT_HOST       IP or hostname for the certificate (default: first LAN IP)
 
 set -euo pipefail
@@ -36,50 +37,54 @@ if [ "$NODE_MAJOR" -lt 18 ]; then
     exit 1
 fi
 
-mkdir -p "$STREMIO_DIR/certificates"
+mkdir -p "$STREMIO_DIR"
 
 echo "Downloading server.js $STREMIO_SERVER_VERSION..."
 curl --proto '=https' --tlsv1.2 -fsSL "$SERVER_URL" -o "$STREMIO_DIR/server.js.new"
 mv "$STREMIO_DIR/server.js.new" "$STREMIO_DIR/server.js"
 echo "$STREMIO_SERVER_VERSION" > "$STREMIO_DIR/server_version.txt"
 
+# HTTPS: server.js reads <app data>/httpsCert.json (key, cert, notBefore, notAfter) and only
+# asks Stremio's API for a certificate when that file is missing or expired and a logged-in
+# client supplied an authKey. We seed the file with a self-signed certificate instead.
+APPDATA_DIR="${STREMIO_APPDATA:-$HOME/.stremio-server}"
+CERT_JSON="$APPDATA_DIR/httpsCert.json"
 CERT_HOST="${STREMIO_CERT_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
 CERT_HOST="${CERT_HOST:-localhost}"
 
-if [ ! -f "$STREMIO_DIR/certificates/stremio.key" ]; then
+mkdir -p "$APPDATA_DIR"
+if [ -f "$CERT_JSON" ] && node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+    process.exit(new Date(j.notAfter) > new Date(Date.now() + 30 * 864e5) ? 0 : 1);
+' "$CERT_JSON" 2>/dev/null; then
+    echo "Valid certificate already present in $CERT_JSON, keeping it."
+else
     echo "Generating self-signed certificate for $CERT_HOST..."
     if [[ "$CERT_HOST" =~ ^[0-9.]+$ ]]; then
         SAN="IP:${CERT_HOST},DNS:localhost,IP:127.0.0.1"
     else
         SAN="DNS:${CERT_HOST},DNS:localhost,IP:127.0.0.1"
     fi
+    TMP_DIR="$(mktemp -d)"
+    trap 'rm -rf "$TMP_DIR"' EXIT
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-        -keyout "$STREMIO_DIR/certificates/stremio.key" \
-        -out "$STREMIO_DIR/certificates/stremio.cert" \
-        -subj "/CN=${CERT_HOST}" \
-        -addext "subjectAltName=${SAN}"
-    chmod 600 "$STREMIO_DIR/certificates/stremio.key"
-else
-    echo "Certificate already exists, keeping it."
-fi
-
-# Make the server's HTTPS listener use our certificate.
-# This matches an exact line in server.js. If a new server version changes that
-# line, the patch is skipped with a warning and the HTTP port (11470) still works.
-PATTERN='var sserver = https.createServer(app);'
-if grep -qF "$PATTERN" "$STREMIO_DIR/server.js"; then
-    KEY="$STREMIO_DIR/certificates/stremio.key"
-    CERT="$STREMIO_DIR/certificates/stremio.cert"
-    REPLACEMENT="var sserver = https.createServer((function(){ try { var fs = require('fs'); return { key: fs.readFileSync('${KEY}', 'utf8'), cert: fs.readFileSync('${CERT}', 'utf8') }; } catch (e) { console.error('Failed to load SSL cert:', e); return {}; } })(), app);"
-    # Use awk with index() so the replacement text is never interpreted as a regex.
-    awk -v pat="$PATTERN" -v rep="$REPLACEMENT" '
-        { i = index($0, pat); if (i) { $0 = substr($0, 1, i - 1) rep substr($0, i + length(pat)) } print }
-    ' "$STREMIO_DIR/server.js" > "$STREMIO_DIR/server.js.patched"
-    mv "$STREMIO_DIR/server.js.patched" "$STREMIO_DIR/server.js"
-    echo "HTTPS patch applied."
-else
-    echo "WARNING: HTTPS patch target not found in server.js $STREMIO_SERVER_VERSION." >&2
-    echo "         HTTP on port 11470 will work; HTTPS on 12470 uses the server default." >&2
+        -keyout "$TMP_DIR/key.pem" -out "$TMP_DIR/cert.pem" \
+        -subj "/CN=${CERT_HOST}" -addext "subjectAltName=${SAN}" 2>/dev/null
+    node -e '
+        const fs = require("fs"), { X509Certificate } = require("crypto");
+        const [dir, host, out] = process.argv.slice(1);
+        const cert = fs.readFileSync(dir + "/cert.pem", "utf8");
+        const x = new X509Certificate(cert);
+        fs.writeFileSync(out, JSON.stringify({
+            domain: host,
+            key: fs.readFileSync(dir + "/key.pem", "utf8"),
+            cert: cert,
+            notBefore: new Date(x.validFrom).toISOString(),
+            notAfter: new Date(x.validTo).toISOString()
+        }), { mode: 0o600 });
+    ' "$TMP_DIR" "$CERT_HOST" "$CERT_JSON"
+    chmod 600 "$CERT_JSON"
+    echo "Certificate written to $CERT_JSON"
 fi
 
 echo "Verifying server.js parses..."
